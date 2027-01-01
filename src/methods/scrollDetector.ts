@@ -5,88 +5,77 @@ type Callback = (element: HTMLElement) => void;
 interface Cache {
   element: HTMLElement;
   scrollableParents: Set<HTMLElement>;
-  onScroll: (event: UIEvent) => void;
   callbacks: Set<Callback>;
 }
 
-function OnScroll(map: Map<HTMLElement, Cache>) {
-  return function onScroll({ target }: UIEvent) {
-    const isRootContainer =
-      target === window.document.body ||
-      target === window.document;
-
-    map.forEach((cache) => {
-      const {
-        element,
-        callbacks,
-        scrollableParents,
-      } = cache;
-
-      if (
-        isRootContainer ||
-        (target instanceof HTMLElement && scrollableParents.has(target))
-      ) {
-        callbacks.forEach((callback) => {
-          callback(element);
-        });
-      }
-    });
-  }
+function notify({ element, callbacks }: Cache) {
+  callbacks.forEach((callback) => callback(element));
 }
 
 class ScrollDetector {
-  map = new Map<HTMLElement, Cache>();
+  private readonly map = new Map<HTMLElement, Cache>();
+  private readonly childrenByParent = new Map<HTMLElement, Set<Cache>>();
 
-  onBodyScroll = OnScroll(this.map);
-
-  private updateScrollListenerFromParents(element: HTMLElement, isRemoveListener?: boolean) {
-    const cache = this.map.get(element);
-
-    if (cache) {
-      cache.scrollableParents.forEach((parent) => {
-        if (isRemoveListener) {
-          parent.removeEventListener('scroll', cache.onScroll);
-        } else {
-          parent.addEventListener('scroll', cache.onScroll);
-        }
-      });
-
-      if (isRemoveListener) {
-        this.map.delete(element);
-      }
+  private onScroll = ({ target }: Event) => {
+    if (target === window.document.body || target === window.document) {
+      this.map.forEach(notify);
+    } else if (target instanceof HTMLElement) {
+      this.childrenByParent.get(target)?.forEach(notify);
     }
-  }
+  };
 
   constructor() {
-    window.addEventListener('scroll', this.onBodyScroll);
+    window.addEventListener('scroll', this.onScroll);
   }
 
   public listenTo(element: HTMLElement, callback: Callback) {
-    const cache = this.map.get(element);
-
-    if (cache) {
-      cache.callbacks.add(callback);
-    } else {
-      this.map.set(element, {
-        element,
-        onScroll: OnScroll(this.map),
-        callbacks: new Set([callback]),
-        scrollableParents: new Set(findScrollableParents(element)),
-      });
+    const existing = this.map.get(element);
+    if (existing) {
+      existing.callbacks.add(callback);
+      return;
     }
 
-    this.updateScrollListenerFromParents(element);
+    const cache: Cache = {
+      element,
+      callbacks: new Set([callback]),
+      scrollableParents: new Set(findScrollableParents(element)),
+    };
+    this.map.set(element, cache);
+
+    // A shared parent should dispatch a scroll only once, regardless of child count.
+    cache.scrollableParents.forEach((parent) => {
+      let children = this.childrenByParent.get(parent);
+      if (!children) {
+        children = new Set<Cache>();
+        this.childrenByParent.set(parent, children);
+        parent.addEventListener('scroll', this.onScroll);
+      }
+      children.add(cache);
+    });
   }
 
   public removeListener(element: HTMLElement, callback: Callback) {
     const cache = this.map.get(element);
-    if (cache) {
-      cache.callbacks.delete(callback);
-
-      if (cache.callbacks.size < 1) {
-        this.updateScrollListenerFromParents(element, true);
-      }
+    if (!cache) {
+      return;
     }
+
+    cache.callbacks.delete(callback);
+    if (cache.callbacks.size) {
+      return;
+    }
+
+    this.map.delete(element);
+    cache.scrollableParents.forEach((parent) => {
+      const children = this.childrenByParent.get(parent);
+      if (children) {
+        children.delete(cache);
+        if (!children.size) {
+          parent.removeEventListener('scroll', this.onScroll);
+          this.childrenByParent.delete(parent);
+        }
+      }
+    });
   }
 }
 
